@@ -1,0 +1,11 @@
+Add 2 files here:
+
+1. Seahorse .xlsx:
+	File name should include 'Participant' ID that will be the same as in the R script.
+	File name should include the word 'Seahorse' anywhere.
+	Data will be read from the 'Rate' tab that is 2nd by default. Do not change this!!
+
+2. Cytation .xlsx:
+	File name should include 'Participant' ID that will be the same as in the R script.
+	File name should include the word 'Counts' anywhere.
+	Data should be in the 'long format' - 1 column with well names and 1 column with cell counts.

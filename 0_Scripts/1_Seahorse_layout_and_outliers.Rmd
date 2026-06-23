@@ -1,0 +1,416 @@
+---
+params:
+  Participant: "EM2"
+  Control_group_name: "Untreated"
+  Data_folder: "1_RawData"
+  Processed_data_folder: "2_ProcessedData"
+  Offset_n: 96   # Discard the first n data points. 
+  Tolerance: 5   # Tolerance for outliers (IQR +/- Tolerance)
+title: '`r paste0(params$Participant, ": Seahorse Plane Layout and Outlier Detection")`' 
+author: "Eugene M"
+date: 'Compiled: `r format(Sys.Date(), "%B %d, %Y")`'
+output: 
+ html_document:
+    df_print: kable
+    toc: true
+    toc_float: true
+knit: (function(inputFile, encoding) {
+  p <- rmarkdown::yaml_front_matter(inputFile)$params;
+  rmarkdown::render(
+    inputFile,
+    encoding = encoding,
+    output_dir = here::here(p$Processed_data_folder),
+    output_file = paste0(p$Participant,"_1_Seahorse_layout_and_outliers.html")
+  )})
+---
+
+```{r eval=FALSE}
+
+rm(list = ls())
+
+```
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(
+  # tidy = TRUE,
+  # tidy.opts = list(width.cutoff = 95),
+  message = FALSE,
+  warning = FALSE
+)
+```
+
+## 1. Initialization
+
+```{r init, echo=FALSE}
+
+library(tidyverse)
+suppressPackageStartupMessages(library(RColorBrewer))
+library(readxl)
+library(writexl)
+library(here)
+library(ggplot2)
+suppressPackageStartupMessages(library(plotly))
+
+Participant <- str_replace_all(params$Participant, " ", "_")
+Data_folder <- params$Data_folder
+Processed_data_folder <- params$Processed_data_folder
+Participant_folder <- paste0(Processed_data_folder, "/", Participant)
+Control_group_name <- params$Control_group_name
+
+Tolerance <- params$Tolerance
+Offset_n <- params$Offset_n
+
+if (!dir.exists(here::here(Processed_data_folder))) {
+  dir.create(here::here(Processed_data_folder))
+  message("2_ProcessedData folder created successfully!")
+}
+
+if (!dir.exists(here::here(Participant_folder))) {
+  dir.create(here::here(Participant_folder))
+  message("Participant folder created successfully!")
+}
+
+if (!dir.exists(here::here(paste0(Participant_folder, "/Images")))) {
+  dir.create(here::here(paste0(Participant_folder, "/Images")))
+  message("2_ProcessedData/Images folder created successfully!")
+}
+
+# Adding functions for plotting graphs
+source(here::here("0_Scripts", "SH_functions.R"))
+
+```
+
+## 2. File loading and preparation
+
+```{r loading counts, echo=FALSE}
+file_to_load <- list.files(
+  path=here::here(Data_folder),
+  pattern= paste0(Participant, ".*Counts"),
+  full.names = TRUE)
+
+if (length(file_to_load) == 1) {
+  cell_counts_data <- readxl::read_xlsx(file_to_load[1])
+  message("Successfully loaded xlsx with cell counts for: ", Participant)
+  print(file_to_load)
+} else if (length(file_to_load) > 1) {
+  stop("Found MULTIPLE files containing words ", Participant, " and 'Counts'. Delete outdated files.")
+} else {
+  stop("Could not find files containing words ", Participant, " and 'Counts'")
+}
+
+colnames(cell_counts_data)[2] <- "cell_counts" 
+
+cell_counts_data <- cell_counts_data %>% 
+  filter(!cell_counts %in% "?????") %>%
+  mutate(cell_counts = as.numeric(cell_counts)) %>%
+  mutate(Well = case_when(
+    Well == "A1" ~ "A01",  Well == "A2" ~ "A02",  Well == "A3" ~ "A03",  
+    Well == "A4" ~ "A04",  Well == "A5" ~ "A05",  Well == "A6" ~ "A06",  
+    Well == "A7" ~ "A07",  Well == "A8" ~ "A08",  Well == "A9" ~ "A09",  
+    Well == "B1" ~ "B01",  Well == "B2" ~ "B02",  Well == "B3" ~ "B03",  
+    Well == "B4" ~ "B04",  Well == "B5" ~ "B05",  Well == "B6" ~ "B06",  
+    Well == "B7" ~ "B07",  Well == "B8" ~ "B08",  Well == "B9" ~ "B09",  
+    Well == "C1" ~ "C01",  Well == "C2" ~ "C02",  Well == "C3" ~ "C03",  
+    Well == "C4" ~ "C04",  Well == "C5" ~ "C05",  Well == "C6" ~ "C06",  
+    Well == "C7" ~ "C07",  Well == "C8" ~ "C08",  Well == "C9" ~ "C09",  
+    Well == "D1" ~ "D01",  Well == "D2" ~ "D02",  Well == "D3" ~ "D03",  
+    Well == "D4" ~ "D04",  Well == "D5" ~ "D05",  Well == "D6" ~ "D06",  
+    Well == "D7" ~ "D07",  Well == "D8" ~ "D08",  Well == "D9" ~ "D09",  
+    Well == "E1" ~ "E01",  Well == "E2" ~ "E02",  Well == "E3" ~ "E03",  
+    Well == "E4" ~ "E04",  Well == "E5" ~ "E05",  Well == "E6" ~ "E06",  
+    Well == "E7" ~ "E07",  Well == "E8" ~ "E08",  Well == "E9" ~ "E09",  
+    Well == "F1" ~ "F01",  Well == "F2" ~ "F02",  Well == "F3" ~ "F03",  
+    Well == "F4" ~ "F04",  Well == "F5" ~ "F05",  Well == "F6" ~ "F06",  
+    Well == "F7" ~ "F07",  Well == "F8" ~ "F08",  Well == "F9" ~ "F09",  
+    Well == "G1" ~ "G01",  Well == "G2" ~ "G02",  Well == "G3" ~ "G03",  
+    Well == "G4" ~ "G04",  Well == "G5" ~ "G05",  Well == "G6" ~ "G06",  
+    Well == "G7" ~ "G07",  Well == "G8" ~ "G08",  Well == "G9" ~ "G09",  
+    Well == "H1" ~ "H01",  Well == "H2" ~ "H02",  Well == "H3" ~ "H03",  
+    Well == "H4" ~ "H04",  Well == "H5" ~ "H05",  Well == "H6" ~ "H06",  
+    Well == "H7" ~ "H07",  Well == "H8" ~ "H08",  Well == "H9" ~ "H09",  
+    .default = as.character(Well)
+  )) 
+```
+
+
+```{r loading SH, echo=FALSE}
+
+file_to_load <- list.files(
+  path=here::here(Data_folder),
+  pattern= paste0(Participant, ".*Seahorse"),
+  full.names = TRUE)
+
+if (length(file_to_load) == 1) {
+  SH_data <- readxl::read_xlsx(file_to_load[1], sheet=2) %>% 
+    mutate(Group = str_replace_all(Group, " ", "_"))
+  message("Successfully loaded xlsx with Seahorse data for: ", Participant)
+  print(file_to_load)
+} else if (length(file_to_load) > 1) {
+  stop("Found MULTIPLE files containing words '", Participant, "' and 'Seahorse'. Delete outdated files.")
+} else {
+  stop("Could not find files containing words '", Participant, "' and 'Seahorse'")
+}
+
+group_labels <- unique(SH_data$Group)
+if(sum(str_count(group_labels, Control_group_name)) == 0) {
+  stop("Control group '", Control_group_name, "' is not present in the dataset. Please, change the name of the control in the header of this Markdown.")
+}
+
+# Make sure Background group is first in the list, followed by control group
+group_labels <- c(Control_group_name, group_labels[group_labels!=Control_group_name])
+group_labels <- c("Background", group_labels[group_labels!="Background"])
+
+Group_N <- length(group_labels)
+print(paste0(Group_N, " groups: ", paste(group_labels, collapse = ", ")))
+
+# display.brewer.all(n=12) # can use this to choose the color scheme
+col_map = c("lightgray","black", brewer.pal((Group_N-2), "Paired"))
+
+SH_data <- SH_data %>% 
+  select(-PER) %>% 
+  select(-any_of("...1")) %>%  
+  mutate(Col = as.factor(readr::parse_number(Well))) %>%
+  mutate(Row = as.factor(substr(Well,1,1))) %>%
+  mutate(Group=factor(Group, levels = group_labels)) %>% 
+  full_join(cell_counts_data, by = c("Well")) %>% 
+  mutate(Row=factor(Row, levels = c("H","G", "F", "E", "D", "C", "B", "A"))) %>% 
+  arrange(Well, Time) 
+
+```
+
+## 3. Plate layout
+
+```{r Plate layout, fig.height=4, echo=FALSE}
+
+SH_plate_layout_plot(SH_data, "Group", col_map)
+
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_1_Plate_layout.png")))
+
+```
+
+## 4. Normalization by the cell counts
+
+```{r normalization, echo=FALSE}
+
+Ave_cell_counts <- mean(cell_counts_data$cell_counts, na.rm = TRUE)
+
+SH_data_clean <- SH_data %>%
+  mutate(OCR_norm=OCR*Ave_cell_counts/cell_counts,
+         ECAR_norm=ECAR*Ave_cell_counts/cell_counts,
+         .keep = "unused") %>%
+  mutate(Well = as.factor(Well)) %>%
+  arrange(Group, Well, Time)
+
+SH_data_clean <- SH_data_clean%>%
+  filter(!Group %in% "Background") %>%
+  filter(!Group %in% "empty_wells") 
+
+group_labels<- c(group_labels[2:Group_N])
+col_map <- c(col_map[2:Group_N])
+Group_N <- length(group_labels)
+
+```
+
+### Raw traces
+
+```{r plot raw, echo=FALSE}
+
+
+p <- SH_kinetics_facet_plot(SH_data_clean,"OCR_norm", TRUE, "Group", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_2_Raw_traces_OCR.png")))
+
+
+p <- SH_kinetics_facet_plot(SH_data_clean,"ECAR_norm", TRUE, "Group", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_2_Raw_traces_ECAR.png")))
+
+```
+
+## 5. Removing Outliers
+
+### IQR method
+
+```{r auto outliers, echo=FALSE}
+if (max(SH_data_clean$Measurement)>Offset_n) {
+ SH_data_clean <- SH_data_clean%>%
+   mutate(Measurement=Measurement-Offset_n)%>%
+   filter(Measurement>0)
+}
+
+Outlier_removal <- SH_data_clean %>%
+  summarise(.by = c(Well, Group, Col, Row),
+            sampl_mean_OCR = mean(OCR_norm),
+            sampl_mean_ECAR = mean(ECAR_norm)) %>% 
+  arrange(Group) %>% 
+  group_by(Group) %>%
+  mutate(LQ_OCR = quantile(sampl_mean_OCR, probs = .25, na.rm=TRUE),
+         UQ_OCR = quantile(sampl_mean_OCR, probs = .75, na.rm=TRUE),
+         IQR_OCR = IQR(sampl_mean_OCR, na.rm=TRUE),
+         LQ_ECAR = quantile(sampl_mean_ECAR, probs = .25, na.rm=TRUE),
+         UQ_ECAR = quantile(sampl_mean_ECAR, probs = .75, na.rm=TRUE),
+         IQR_ECAR = IQR(sampl_mean_ECAR, na.rm=TRUE))
+  
+Outlier_removal <- Outlier_removal %>% 
+  mutate(Out_OCR = (sampl_mean_OCR >= UQ_OCR + Tolerance*IQR_OCR | 
+                    sampl_mean_OCR <= LQ_OCR - Tolerance*IQR_OCR),
+         Out_ECAR = (sampl_mean_ECAR >= UQ_ECAR + Tolerance*IQR_ECAR |
+                     sampl_mean_ECAR < LQ_ECAR - Tolerance*IQR_ECAR),
+         Out_overall = if_else(Out_OCR == TRUE | Out_ECAR == TRUE, TRUE, FALSE)) 
+
+exclude_wells <- Outlier_removal %>% 
+  filter(Out_OCR == TRUE | Out_ECAR == TRUE) %>% 
+  pull(Well)
+exclude_wells <- as.character(exclude_wells)
+
+Outlier_removal_short <- Outlier_removal %>% 
+  ungroup %>% 
+  select(Well, Out_OCR, Out_ECAR, Out_overall)
+
+SH_data_clean <- SH_data_clean %>% 
+  left_join(Outlier_removal_short, by = "Well")
+rm(Outlier_removal_short)
+```
+
+
+```{r auto outliers plot, fig.height=4, echo=FALSE}
+
+SH_plate_layout_plot(SH_data_clean, "Out_overall", col_map)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_3_Plate_w_outliers_IQR.png")))
+
+```
+
+### Individual traces
+
+```{r Ungrouped, fig.height=10,echo=FALSE}
+
+SH_kinetics_facet_plot(SH_data_clean,"OCR_norm", FALSE, "Group", col_map)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",
+                         "_3_Ungrouped_OCR.png")),
+                         width=8.5, height=10, units = "in")
+
+SH_kinetics_facet_plot(SH_data_clean,"ECAR_norm", FALSE, "Group", col_map)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",
+                         "_3_Ungrouped_ECAR.png")),
+                         width=8.5, height=10, units = "in")
+```
+
+### Grouped by treatment
+
+```{r grouped,echo=FALSE}
+
+p <- SH_kinetics_facet_plot(SH_data_clean,"OCR_norm", TRUE, "Out_OCR", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_3_Outliers_ECR.png")))
+
+p <- SH_kinetics_facet_plot(SH_data_clean,"ECAR_norm", TRUE, "Out_ECAR", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_3_Outliers_ECAR.png")))
+
+print(paste0("Values deviating by more than IQR +/- ", Tolerance))
+print(exclude_wells)
+
+```
+
+### Manual well selection
+
+```{r manual sellection, echo=FALSE}
+
+# Use this line to manually exclude wells (i.e. "B09", "C11")
+manually_exclude_wells <- c(exclude_wells, "G07", "D08", "C11", "B09")  
+
+# Use this to manually add wells back
+added_wells <- c("")                            
+
+keepers <- setdiff(manually_exclude_wells, added_wells)
+
+SH_data_clean <- SH_data_clean %>% 
+  mutate(Out_overall = Well %in% keepers)
+
+Outlier_removal <- Outlier_removal %>% 
+  mutate(Out_overall = Well %in% keepers) %>% 
+  mutate(Col=as.numeric(as.character(Col)))
+```
+
+### After manual selection
+
+```{r ,echo=FALSE}
+
+p <- SH_kinetics_facet_plot(SH_data_clean,"OCR_norm", TRUE, "Out_overall", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_3_Outliers_manual_ECR.png")))
+
+p <- SH_kinetics_facet_plot(SH_data_clean,"ECAR_norm", TRUE, "Out_overall", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_3_Outliers_manual_ECAR.png")))
+
+print("Excluded after automatic and manual selection")
+print(keepers)
+
+```
+
+
+```{r manual sellection plot, fig.height=4, echo=FALSE}
+SH_plate_layout_plot(SH_data_clean, "Out_overall", col_map)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_4_Plate_w_outliers_final.png")))
+
+print(paste0("Remaining after manual sellection:"))
+print(keepers)
+
+```
+
+
+## 6. Saving normalized, cleaned data
+
+```{r Saving 1, echo=FALSE}
+
+# Saving group names and colors
+file_name <- paste0(Participant,"_Groups.rds")
+saveRDS(group_labels, file = here::here(Participant_folder, file_name))
+
+file_name <- paste0(Participant,"_Group_colors.rds")
+saveRDS(col_map, file = here::here(Participant_folder, file_name))
+
+# Saving the Excel file 
+SH_data <- SH_data %>%
+  mutate(Col=as.numeric(as.character(Col))) 
+
+SH_data_clean <- SH_data_clean %>%
+  mutate(Col=as.numeric(as.character(Col))) %>% 
+  filter(Out_overall == FALSE) %>% 
+  select(-any_of(c("Out_OCR", "Out_ECAR", "Out_overall")))
+
+Sheets_to_save <- list(
+  "Cell counts Cleaned"=cell_counts_data,
+  "SH Raw and Norm"=SH_data,
+  "Outlier removal"=Outlier_removal,
+  "SH Cleaned"=SH_data_clean)
+file_name <- paste0(Participant,"_",Sys.Date(),"_Seahorse_Raw_Norm_and_Cleaned.xlsx")
+write_xlsx(
+  x = Sheets_to_save, 
+  path = here::here(Participant_folder,file_name))
+
+print(paste0("Excel file ","'.../",Participant_folder,"/", file_name, "' saved"))
+
+```
+
+
+
+```{r}
+
+
+```
+

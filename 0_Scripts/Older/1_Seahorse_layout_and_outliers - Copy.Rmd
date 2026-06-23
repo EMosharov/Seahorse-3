@@ -1,0 +1,200 @@
+---
+params:
+  Participant: "NIB72hrN=85"
+  data_folder: "1_RawData"
+  processed_data_folder: "2_ProcessedData"
+title: '`r paste0(params$Participant, ": Seahorse Plane Layout")`' 
+author: "Eugene M"
+date: 'Compiled: `r format(Sys.Date(), "%B %d, %Y")`'
+output: 
+ html_document:
+    df_print: kable
+    toc: true
+    toc_float: true
+knit: (function(inputFile, encoding) {
+  p <- rmarkdown::yaml_front_matter(inputFile)$params;
+  rmarkdown::render(
+    inputFile,
+    encoding = encoding,
+    output_dir = here::here(p$processed_data_folder),
+    output_file = paste0(p$Participant,"_",Sys.Date(),"_Seahorse_data_analysis.html")
+  )})
+---
+
+```{r eval=FALSE}
+
+rm(list = ls())
+
+```
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(
+  # tidy = TRUE,
+  # tidy.opts = list(width.cutoff = 95),
+  message = FALSE,
+  warning = FALSE
+)
+```
+
+## 1. Initialization
+
+```{r init, echo=FALSE}
+
+library(tidyverse)
+suppressPackageStartupMessages(library(RColorBrewer))
+library(readxl)
+library(writexl)
+library(here)
+
+Participant <- str_replace_all(params$Participant, " ", "_")
+data_folder <- params$data_folder
+processed_data_folder <- params$processed_data_folder
+Participant_folder <- paste0(processed_data_folder, "/", Participant)
+
+if (!dir.exists(here::here(processed_data_folder))) {
+  dir.create(here::here(processed_data_folder))
+  message("2_ProcessedData folder created successfully!")
+}
+
+if (!dir.exists(here::here(Participant_folder))) {
+  dir.create(here::here(Participant_folder))
+  message("Participant folder created successfully!")
+}
+
+if (!dir.exists(here::here(paste0(Participant_folder, "/Images")))) {
+  dir.create(here::here(paste0(Participant_folder, "/Images")))
+  message("2_ProcessedData/Images folder created successfully!")
+}
+
+```
+
+## 2. File loading and preparation
+
+```{r loading counts, echo=FALSE}
+file_to_load <- list.files(
+  path=here::here(data_folder),
+  pattern= paste0(Participant, ".*Counts"),
+  full.names = TRUE)
+
+if (length(file_to_load) == 1) {
+  cell_counts_data <- readxl::read_xlsx(file_to_load[1])
+  message("Successfully loaded xlsx with cell counts for: ", Participant)
+  print(file_to_load)
+} else if (length(file_to_load) > 1) {
+  stop("Found MULTIPLE files containing words ", Participant, " and 'Counts'. Delete outdated files.")
+} else {
+  stop("Could not find files containing words ", Participant, " and 'Counts'")
+}
+
+colnames(cell_counts_data)[2] <- "cell_counts" 
+
+cell_counts_data <- cell_counts_data %>% 
+  filter(!cell_counts %in% "?????") %>%
+  mutate(cell_counts = as.numeric(cell_counts)) %>%
+  mutate(Well = case_when(
+    Well == "A1" ~ "A01",  Well == "A2" ~ "A02",  Well == "A3" ~ "A03",  
+    Well == "A4" ~ "A04",  Well == "A5" ~ "A05",  Well == "A6" ~ "A06",  
+    Well == "A7" ~ "A07",  Well == "A8" ~ "A08",  Well == "A9" ~ "A09",  
+    Well == "B1" ~ "B01",  Well == "B2" ~ "B02",  Well == "B3" ~ "B03",  
+    Well == "B4" ~ "B04",  Well == "B5" ~ "B05",  Well == "B6" ~ "B06",  
+    Well == "B7" ~ "B07",  Well == "B8" ~ "B08",  Well == "B9" ~ "B09",  
+    Well == "C1" ~ "C01",  Well == "C2" ~ "C02",  Well == "C3" ~ "C03",  
+    Well == "C4" ~ "C04",  Well == "C5" ~ "C05",  Well == "C6" ~ "C06",  
+    Well == "C7" ~ "C07",  Well == "C8" ~ "C08",  Well == "C9" ~ "C09",  
+    Well == "D1" ~ "D01",  Well == "D2" ~ "D02",  Well == "D3" ~ "D03",  
+    Well == "D4" ~ "D04",  Well == "D5" ~ "D05",  Well == "D6" ~ "D06",  
+    Well == "D7" ~ "D07",  Well == "D8" ~ "D08",  Well == "D9" ~ "D09",  
+    Well == "E1" ~ "E01",  Well == "E2" ~ "E02",  Well == "E3" ~ "E03",  
+    Well == "E4" ~ "E04",  Well == "E5" ~ "E05",  Well == "E6" ~ "E06",  
+    Well == "E7" ~ "E07",  Well == "E8" ~ "E08",  Well == "E9" ~ "E09",  
+    Well == "F1" ~ "F01",  Well == "F2" ~ "F02",  Well == "F3" ~ "F03",  
+    Well == "F4" ~ "F04",  Well == "F5" ~ "F05",  Well == "F6" ~ "F06",  
+    Well == "F7" ~ "F07",  Well == "F8" ~ "F08",  Well == "F9" ~ "F09",  
+    Well == "G1" ~ "G01",  Well == "G2" ~ "G02",  Well == "G3" ~ "G03",  
+    Well == "G4" ~ "G04",  Well == "G5" ~ "G05",  Well == "G6" ~ "G06",  
+    Well == "G7" ~ "G07",  Well == "G8" ~ "G08",  Well == "G9" ~ "G09",  
+    Well == "H1" ~ "H01",  Well == "H2" ~ "H02",  Well == "H3" ~ "H03",  
+    Well == "H4" ~ "H04",  Well == "H5" ~ "H05",  Well == "H6" ~ "H06",  
+    Well == "H7" ~ "H07",  Well == "H8" ~ "H08",  Well == "H9" ~ "H09",  
+    .default = as.character(Well)
+  )) 
+```
+
+
+```{r loading SH, echo=FALSE}
+
+file_to_load <- list.files(
+  path=here::here(data_folder),
+  pattern= paste0(Participant, ".*Seahorse"),
+  full.names = TRUE)
+
+if (length(file_to_load) == 1) {
+  SH_data <- readxl::read_xlsx(file_to_load[1], sheet=2) %>% 
+    mutate(Group = str_replace_all(Group, " ", "_"))
+  message("Successfully loaded xlsx with Seahorse data for: ", Participant)
+  print(file_to_load)
+} else if (length(file_to_load) > 1) {
+  stop("Found MULTIPLE files containing words '", Participant, "' and 'Seahorse'. Delete outdated files.")
+} else {
+  stop("Could not find files containing words '", Participant, "' and 'Seahorse'")
+}
+
+group_labels <- unique(SH_data$Group)
+Group_N <- length(group_labels)
+
+print(paste0(Group_N, " groups: ", paste(group_labels, collapse = ", ")))
+
+# display.brewer.all(n=12) # can use this to choose the color scheme
+col_map = c("lightgray","black", brewer.pal((Group_N-2), "Paired"))
+
+SH_data <- SH_data %>% 
+  select(-PER) %>% 
+  mutate(Col = as.factor(readr::parse_number(Well))) %>%
+  mutate(Row = as.factor(substr(Well,1,1))) %>%
+  mutate(Group=factor(Group, levels = group_labels)) %>% 
+  full_join(cell_counts_data, by = c("Well")) %>% 
+  mutate(Row=factor(Row, levels = c("H","G", "F", "E", "D", "C", "B", "A"))) %>% 
+  arrange(Well, Time)
+```
+
+## 3. Plate layout
+
+```{r Plate layout, fig.height=4, echo=FALSE}
+
+SH_data %>% 
+  # na.omit() %>%
+  ggplot(aes(y = Row, x = Col, color = Group)) + 
+   scale_color_manual(values = col_map) +
+   geom_point(size = 8)   +
+   theme_bw() +
+   labs(x=NULL, y = NULL)
+
+# These files will be saved for future reference
+prefix <- paste0(Participant,"_")
+
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         prefix, "1_Plate_layout.png")))
+
+# passing groups, their colors and df to the Analysis
+file_name <- paste0(prefix,"Groups.rds")
+saveRDS(group_labels, file = here::here(Participant_folder, file_name))
+
+file_name <- paste0(prefix,"Group_colors.rds")
+saveRDS(col_map, file = here::here(Participant_folder, file_name))
+
+write.csv(SH_data, here::here(Participant_folder, paste0(prefix, "Seahorse_w_counts.csv")))
+
+```
+
+
+
+
+
+
+
+```{r}
+
+```
+

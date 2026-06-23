@@ -1,0 +1,589 @@
+---
+params:
+  Participant: "NIB72hrN=85"
+  data_folder: "1_RawData"
+  processed_data_folder: "2_ProcessedData"
+title: '`r paste0(params$Participant, ": Seahorse Normalization & Outlier removal")`' 
+author: "Eugene M"
+date: 'Compiled: `r format(Sys.Date(), "%B %d, %Y")`'
+output: 
+ html_document:
+    df_print: kable
+    toc: true
+    toc_float: true
+knit: (function(inputFile, encoding) {
+  p <- rmarkdown::yaml_front_matter(inputFile)$params;
+  rmarkdown::render(
+    inputFile,
+    encoding = encoding,
+    output_dir = here::here(p$processed_data_folder),
+    output_file = paste0(p$Participant,"_",Sys.Date(),"_Seahorse_data_analysis.html")
+  )})
+---
+
+```{r eval=FALSE}
+
+rm(list = ls())
+
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(
+  # tidy = TRUE,
+  # tidy.opts = list(width.cutoff = 95),
+  message = FALSE,
+  warning = FALSE
+)
+```
+
+## 1. Initialization
+
+```{r init, echo=FALSE}
+
+library(tidyverse)
+suppressPackageStartupMessages(library(circlize))
+library(ComplexHeatmap)
+suppressPackageStartupMessages(library(RColorBrewer))
+library(readxl)
+library(writexl)
+library(here)
+library(ggfortify)
+library(ggforce)
+library(ggplot2)
+suppressPackageStartupMessages(library(plotly))
+
+Participant <- str_replace_all(params$Participant, " ", "_")
+data_folder <- params$data_folder
+processed_data_folder <- params$processed_data_folder
+Participant_folder <- paste0(processed_data_folder, "/", Participant)
+
+Tolerance <- 2        # Tolerance for outliers (x SD)
+
+Offset_n <- 96        # Discard the first n data points. Usually used for baseline equillibration.
+Oligo    <- 3         # Last Measurement (n) before oligomycin addition
+FCCP     <- 6         # Last Measurement (n) before FCCP addition
+Rot_AA   <- 9         # Last Measurement (n) before Rotenone/antimycin A addition
+Tot      <- 12        # Total Measurements
+
+
+```
+
+
+### Obtaining Group info
+
+```{r groups and colors, echo=FALSE}
+
+files_count <- list.files(
+  path=here::here(Participant_folder),
+  pattern= paste0(Participant, ".*Groups"),
+  full.names = TRUE)
+group_labels <- readRDS(files_count[1])
+
+files_count <- list.files(
+  path=here::here(Participant_folder),
+  pattern= paste0(Participant, ".*Group_colors"),
+  full.names = TRUE)
+col_map <- readRDS(files_count[1])
+
+Group_N <- length(group_labels)
+
+print(paste0(Group_N, " groups: ", paste(group_labels, collapse = ", ")))
+
+```
+
+### File loading and preparation
+
+```{r loading previously saved files, echo=FALSE}
+
+file_to_load <- list.files(
+  path=here::here(Participant_folder),
+  pattern= paste0(Participant, ".*Seahorse_w_counts"),
+  full.names = TRUE)
+
+if (length(file_to_load) == 1) {
+  SH_data <- read_csv(file_to_load[1]) %>% 
+    filter(!Group %in% "Background") %>%
+    filter(!(is.na(cell_counts))) %>%
+    filter(!Group %in% "empty_wells") %>% 
+    mutate(Group=factor(Group, levels = group_labels)) %>% 
+    select(-any_of("...1")) 
+  
+  message("Successfully loaded csv with Seahorse data for: ", Participant)
+  print(file_to_load)
+} else if (length(file_to_load) > 1) {
+  stop("Found MULTIPLE files containing words '", 
+       Participant, "' and 'Seahorse_w_counts'. Delete outdated files.")
+} else {
+  stop("Could not find files containing words '", 
+       Participant, "' and 'Seahorse_w_counts'")
+}
+
+SH_data <- SH_data %>%
+  mutate(Measurement=Measurement-Offset_n)%>%
+  filter(Measurement>0)
+
+cell_counts_data <- SH_data %>% 
+  select(Well, Group, cell_counts) %>%
+  distinct()
+Ave_cell_counts <- mean(cell_counts_data$cell_counts, na.rm = TRUE)
+
+```
+
+
+## 2. Normalization by the cell counts
+
+```{r normalization, echo=FALSE}
+
+SH_data <- SH_data %>%
+  mutate(OCR_norm=OCR*Ave_cell_counts/cell_counts,
+         ECAR_norm=ECAR*Ave_cell_counts/cell_counts) %>%
+  mutate(Well = as.factor(Well)) %>%
+  arrange(Group, Well, Time)
+
+# Norm_by_ind_well <- SH_data %>% select(Group, OCR_norm, ECAR_norm)
+
+
+# SH_data <- SH_data %>%
+#   group_by(Group) %>%
+#   mutate(mean_counts = mean(cell_counts)) %>% 
+#   mutate(OCR_norm=OCR*Ave_cell_counts/mean_counts,
+#          ECAR_norm=ECAR*Ave_cell_counts/mean_counts) %>%
+#   mutate(Well = as.factor(Well)) %>%
+#   arrange(Group, Well, Time)
+
+# Norm_by_group_ave <- SH_data %>% select(Group, OCR_norm, ECAR_norm)
+# 
+# ggplot(Norm_by_ind_well)+
+#   geom_point(aes(x = OCR_norm, y = Norm_by_group_ave$OCR_norm))
+
+# cell_counts_data <- cell_counts_data%>% 
+#   left_join(SH_data %>% select(Well, Group) %>% distinct(), by = "Well")%>%
+#   arrange(Group, Well) %>% 
+#   select(Group, Well, cell_counts)
+
+```
+
+## 3. Removing outliers
+
+```{r outliers, echo=FALSE}
+Outlier_removal <- SH_data %>%
+  group_by(Group) %>%
+  mutate(gr_mean_OCR = mean(OCR_norm),
+         gr_mean_ECAR = mean(ECAR_norm)) %>%
+  ungroup() %>% 
+  group_by(Well) %>%
+  mutate(sampl_mean_OCR = mean(OCR_norm),
+         sampl_mean_ECAR = mean(ECAR_norm)) %>%
+  select(Group, Well, Col, Row,
+         sampl_mean_OCR,
+         gr_mean_OCR,
+         sampl_mean_ECAR,
+         gr_mean_ECAR) %>%
+  distinct()
+
+Outlier_removal <- Outlier_removal %>% 
+  group_by(Group) %>%
+  mutate(gr_mean_OCR_sd = sd(sampl_mean_OCR),
+         gr_mean_ECAR_sd = sd(sampl_mean_ECAR)) %>% 
+  mutate(Out_OCR = if_else(sampl_mean_OCR > gr_mean_OCR + Tolerance*gr_mean_OCR_sd |
+                  sampl_mean_OCR < gr_mean_OCR - Tolerance*gr_mean_OCR_sd, TRUE, FALSE),
+         Out_ECAR = if_else(sampl_mean_ECAR > gr_mean_ECAR + Tolerance*gr_mean_ECAR_sd |
+                  sampl_mean_ECAR < gr_mean_ECAR - Tolerance*gr_mean_ECAR_sd, TRUE, FALSE),
+         Out_overall = if_else(Out_OCR == TRUE | Out_ECAR == TRUE, TRUE, FALSE))%>%
+  ungroup() %>% 
+  mutate(Row=factor(Row, levels = c("H","G", "F", "E", "D", "C", "B", "A")))  
+
+exclude_wells <- Outlier_removal %>% 
+  filter(Out_OCR == TRUE | Out_ECAR == TRUE) %>% 
+  pull(Well)
+exclude_wells <- as.character(exclude_wells)
+
+Outlier_removal_short <- Outlier_removal %>% 
+  select(Well, Out_OCR, Out_ECAR, Out_overall)
+
+SH_data <- SH_data %>% 
+  left_join(Outlier_removal_short, by = "Well")
+rm(Outlier_removal_short)
+
+```
+
+### Manual selection
+
+```{r manual sellection, echo=FALSE}
+
+manually_excluded_wells <- c(exclude_wells, "")    # Use this to manually exclude wells
+
+added_wells <- c("")                               # Use this to manually add wells back
+
+keepers <- setdiff(manually_excluded_wells, added_wells)
+print(paste0("Excluded values deviating >", Tolerance, " x SD from the mean"))
+print(paste0("Excluded wells:", keepers))
+
+Outlier_removal <- Outlier_removal %>% 
+  mutate(Out_overall = Well %in% keepers)
+
+Outlier_removal %>% 
+  ggplot(aes(y = Row, x = Col, color = Out_overall)) + 
+   scale_color_manual(
+     name = "Outliers",
+     values = c("black", "red"),
+     labels = c("keep", "exclude")) +
+   geom_point(size = 8) +
+   theme_bw() +
+   labs(x=NULL, y = NULL)+
+   scale_x_continuous(breaks = seq(1, 12, by = 1))
+
+# SH_kinetics_facet_plot(SH_data,"OCR_norm", TRUE, "Out_OCR")+
+#   scale_color_manual(values = c("black", "red"))
+# SH_kinetics_facet_plot(SH_data,"ECAR_norm", TRUE, "Out_ECAR")+
+#   scale_color_manual(values = c("black", "red"))
+
+```
+
+
+## 4. Individual Traces 
+
+### Plot function
+
+```{r plot function, echo=FALSE}
+
+# library(here)
+# source(here("utils", "my_functions.R"))
+
+SH_kinetics_facet_plot <- function(df, ordinate, grouped=TRUE, color_by){
+  Facet_Type  <-  if_else(grouped==TRUE, "~Group", "Group~Well")
+  ggplot(data = df)+
+    aes(x = Time, y = .data[[ordinate]], color=.data[[color_by]], group=Well) +
+    geom_line(linewidth=0.5, show.legend=FALSE)+
+    geom_point(size=1, show.legend=FALSE)+
+    scale_color_manual(values = (col_map[2:Group_N])) +
+    facet_wrap(as.formula(Facet_Type))+
+    theme_bw()+
+    labs(y=ordinate)
+}
+```
+
+
+### By Group: OCR/ECAR
+
+```{r Grouped, echo=FALSE}
+
+SH_kinetics_facet_plot(SH_data,"OCR_norm", TRUE, "Out_OCR")+
+  scale_color_manual(values = c("black", "red"))
+# SH_kinetics_facet_plot(SH_data,"OCR_norm", TRUE, "Group")
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_2_Grouped_OCR.png")))
+
+SH_kinetics_facet_plot(SH_data,"ECAR_norm", TRUE, "Out_ECAR")+
+  scale_color_manual(values = c("black", "red"))
+# SH_kinetics_facet_plot(SH_data,"ECAR_norm", TRUE, "Group")
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_2_Grouped_ECAR.png")))
+```
+
+### Ungrouped: OCR/ECAR
+
+```{r Ungrouped, fig.height=10,echo=FALSE, eval=FALSE}
+SH_kinetics_facet_plot(SH_data,"OCR_norm", FALSE, "Group")
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_3_Ungrouped_OCR.png")),
+                         width=8.5, height=10, units = "in")
+
+SH_kinetics_facet_plot(SH_data,"ECAR_norm", FALSE, "Group")
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_3_Ungrouped_ECAR.png")),
+                         width=8.5, height=10, units = "in")
+```
+
+### Outliers removed
+
+```{r , echo=FALSE}
+SH_data_clean <- SH_data %>%
+  filter(!Well %in% keepers)
+
+SH_data_clean <- SH_data_clean %>% 
+  select(Group, Well, Measurement, Time,  OCR_norm, ECAR_norm)
+
+cell_counts_clean <- cell_counts_data %>%
+  filter(!Well %in% keepers)
+
+```
+
+### Grouped OCR/ECAR
+
+```{r Grouped-Outliers OCR, echo=FALSE}
+SH_kinetics_facet_plot(SH_data_clean,"OCR_norm", TRUE, "Group")
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_4_Grouped-Outliers_OCR.png")))
+
+SH_kinetics_facet_plot(SH_data_clean,"ECAR_norm", TRUE, "Group")
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_4_Grouped-Outliers_ECAR.png")))
+```
+
+##  5. Saving normalized, cleaned data
+
+```{r Saving 1, echo=FALSE}
+
+SH_data <- SH_data %>%
+  mutate(Col=as.numeric(as.character(Col)))
+
+# This Excel file is saved 
+Sheets_to_save <- list(
+  "Cell counts Cleaned"=cell_counts_clean,
+  "SH Raw and Norm"=SH_data[1:11],
+  "Outlier removal"=Outlier_removal,
+  "SH Cleaned"=SH_data_clean)
+file_name <- paste0(Participant,"_",Sys.Date(),"_Seahorse_Raw_Norm_and_Cleaned.xlsx")
+write_xlsx(
+  x = Sheets_to_save, 
+  path = here::here(Participant_folder,file_name))
+
+print(paste0("Excel file ","'.../",Participant_folder,"/", file_name, "' saved"))
+
+```
+
+## 6. Data Analysis
+
+<img src="0_Scripts/SH_assay_and_analysis.png" width="50%">
+
+<span style="font-size:10px;">
+**Non-Mitochondrial**: Minimum rate after Rotenone/antimycin A <br>
+**Basal Respiration**: (Last rate before first injection) – (Non-Mitochondrial Oxygen Consumption)<br>
+**ATP-Production Coupled Respiration**: (Last rate before Oligomycin) – (Minimum rate after Oligomycin)<br>
+**Proton Leak**: (Minimum rate after Oligomycin) – (Non-Mitochondrial Oxygen Consumption)<br>
+**Maximal Respiration**:(Maximum rate after FCCP) – (Non-Mitochondrial Oxygen Consumption)<br>
+**Spare Respiratory Capacity**: (Maximal Respiration) – (Basal Respiration)<br>
+**Spare Respiratory Capacity%**: (Maximal Respiration) / (Basal Respiration) × 100%<br>
+**Coupling Efficiency**: (ATP-Production Coupled Respiration) / (Basal Respiration) × 100%<br><br>
+**Basal ECAR**: Last ECAR rate before first injection<br>
+**Maximal ECAR**: Maximum ECAR after the first injection<br>
+**Metabolic Potential (ECAR)**: (Stressed ECAR/Baseline ECAR) × 100%
+</span>
+
+### Calculating Seahorse parameters
+
+```{r calcs absolute, echo=FALSE}
+
+kinetics <- SH_data_clean %>%
+  summarise(.by=c(Group, Well), 
+            non_mito=min(OCR_norm[(Rot_AA+1):Tot]),
+            basal_OCR=(OCR_norm[Oligo]-non_mito),
+            ATP_coup=OCR_norm[Oligo]-min(OCR_norm[(Oligo+1):FCCP]),
+            H_leak=min(OCR_norm[(Oligo+1):FCCP]-non_mito),
+            max_OCR=max(OCR_norm[(FCCP+1):Rot_AA]-non_mito),
+            spare_OCR=max_OCR-basal_OCR,
+            spare_OCR_p=max_OCR/basal_OCR*100,
+            coupling=ATP_coup/basal_OCR*100,
+            basal_ECAR=ECAR_norm[Oligo],
+            max_ECAR=max(ECAR_norm[(Oligo+1):FCCP]),
+            metab_pot=max_ECAR/basal_ECAR*100
+            )%>%
+  full_join(cell_counts_clean[,c("Well","cell_counts")], by = "Well")
+
+stats_by_group <- kinetics %>%
+  select(-c(Well)) %>%
+  pivot_longer(cols = c(colnames(kinetics[3:ncol(kinetics)]))) %>%
+  na.omit() %>%
+  summarise(.by=c(Group, name), 
+            Mean = mean(value),
+            SD = sd(value),
+            N = n(),
+            SEM = sd(value)/sqrt(n()),
+            CV = sd(value)/mean(value)
+            ) %>% 
+  arrange(name, Group) 
+
+```
+
+### Percent of Untreated 
+
+```{r calc relative, echo=FALSE}
+
+Untr_means <- stats_by_group %>% 
+  filter(Group %in% c("Untreated")) %>% 
+  select(name,Mean)
+
+kinetics_pr <- kinetics %>%
+  select(-cell_counts) %>% 
+  mutate(
+    non_mito_pr = 100*non_mito/Untr_means$Mean[Untr_means$name == "non_mito"],
+    basal_OCR_pr = 100*basal_OCR/Untr_means$Mean[Untr_means$name == "basal_OCR"],
+    ATP_coup_pr = 100*ATP_coup/Untr_means$Mean[Untr_means$name == "ATP_coup"],
+    H_leak_pr = 100*H_leak/Untr_means$Mean[Untr_means$name == "H_leak"],
+    max_OCR_pr = 100*max_OCR/Untr_means$Mean[Untr_means$name == "max_OCR"],
+    spare_OCR_pr = 100*spare_OCR/Untr_means$Mean[Untr_means$name == "spare_OCR"],
+    spare_OCR_p_pr = 100*spare_OCR_p/Untr_means$Mean[Untr_means$name == "spare_OCR_p"],
+    coupling_pr = 100*coupling/Untr_means$Mean[Untr_means$name == "coupling"],
+    basal_ECAR_pr = 100*basal_ECAR/Untr_means$Mean[Untr_means$name == "basal_ECAR"],
+    max_ECAR_pr = 100*max_ECAR/Untr_means$Mean[Untr_means$name == "max_ECAR"],
+    metab_pot_pr = 100*metab_pot/Untr_means$Mean[Untr_means$name == "metab_pot"], 
+    .keep = "unused")
+
+stats_by_group_pr <- kinetics_pr %>%
+  select(-c(Well)) %>%
+  pivot_longer(cols = c(colnames(kinetics_pr[3:ncol(kinetics_pr)]))) %>%
+  na.omit() %>%
+  summarise(.by=c(Group, name), 
+            Mean = mean(value),
+            SD = sd(value),
+            N = n(),
+            SEM = sd(value)/sqrt(n()),
+            CV = sd(value)/mean(value)
+           ) %>% 
+  arrange(name, Group)
+```
+
+### Displaying the results
+
+```{r plot function 1, echo=FALSE}
+
+# This function plots bar graphs without individual data points. Currently unused.
+SH_parameters_facet_plot <- function(df, to_plot){
+df %>%
+  filter(name %in% names(to_plot)) %>%
+  ggplot(aes(x=Group, fill = Group, color = Group)) +
+  geom_bar(aes(y=Mean), 
+           stat="identity", alpha=0.7, linewidth = 0.3) +
+  geom_errorbar(aes(ymin=Mean-SEM, ymax=Mean+SEM), 
+                width = 0.4, linewidth =0.5, colour="black", alpha=0.7) +
+  scale_fill_manual(values = (col_map[2:Group_N])) +
+  scale_color_manual(values = (col_map[2:Group_N])) +
+  facet_wrap(~fct_relevel(name, names(to_plot)), 
+             scale="free",
+             labeller = as_labeller(to_plot))+
+  labs(y = "mean +/- SEM")+
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.key.size = unit(0.5, "cm"),
+        legend.text = element_text(size =10),
+        strip.text = element_text(size =8, face = "bold"),
+        axis.text.x = element_blank(),
+        axis.text.y = element_text(size =8),
+        axis.title.x = element_blank(),
+        axis.title.y= element_text(size =8))
+}
+
+```
+
+
+```{r plot function 2, echo=FALSE}
+
+# Reshape raw_df from wide to long to be able to plot individual data points on bar graphs
+kinetics_long <- kinetics %>%  
+    pivot_longer(
+      cols = -c(Group,Well),
+      names_to = "name",  
+      values_to = "Value")
+
+SH_parameters_facet_plot_2 <- function(df, raw_df, to_plot){
+df %>%
+  filter(name %in% names(to_plot)) %>%
+  ggplot(aes(x=Group, fill = Group, color = Group)) +
+  geom_bar(aes(y=Mean), 
+           stat="identity", alpha=0.6, linewidth = 0.3) +
+    
+  geom_jitter(data = raw_df %>% filter(name %in% names(to_plot)),
+             aes(y = Value), width = 0.2, height = 0,
+             size = 1.2, show.legend = FALSE)+
+    
+  geom_errorbar(aes(ymin=Mean-SEM, ymax=Mean+SEM), 
+                width = 0.4, linewidth =0.5, colour="black", alpha=0.7) +
+  scale_fill_manual(values = (col_map[2:Group_N])) +
+  scale_color_manual(values = (col_map[2:Group_N])) +
+  facet_wrap(~fct_relevel(name, names(to_plot)), 
+             scale="free",
+             labeller = as_labeller(to_plot))+
+  labs(y = "mean +/- SEM")+
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.key.size = unit(0.5, "cm"),
+        legend.text = element_text(size =10),
+        strip.text = element_text(size =8, face = "bold"),
+        axis.text.x = element_blank(),
+        axis.text.y = element_text(size =8),
+        axis.title.x = element_blank(),
+        axis.title.y= element_text(size =8))
+}
+```
+
+#### Averages by groups OCR
+
+```{r average OCR, fig.height=8, echo=FALSE}
+
+Parameters_to_plot <- c(
+  # "cell_counts" = "Cell counts",
+  "non_mito" = "Non-Mitochondrial", 
+  "basal_OCR" = "Basal Respiration",
+  "ATP_coup" = "ATP-Coupled Respiration", 
+  "H_leak" = "Proton Leak", 
+  "max_OCR" = "Maximal Respiration", 
+  "spare_OCR" = "Spare Respiratory Capacity", 
+  "spare_OCR_p" = "Spare Respiratory Capacity, %", 
+  "coupling" = "Coupling Efficiency"
+  )
+SH_parameters_facet_plot_2(stats_by_group, kinetics_long, to_plot=Parameters_to_plot)
+
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_5_Ave_by_groups_OCR.png")))
+```
+
+#### Averages by groups ECAR
+
+```{r average ECAR, fig.height=3, echo=FALSE}
+
+Parameters_to_plot <- c(
+  "basal_ECAR"="Basal ECAR", 
+  "max_ECAR" = "Maximal ECAR", 
+  "metab_pot" = "Metabolic Potential"
+  )
+SH_parameters_facet_plot_2(stats_by_group, kinetics_long, to_plot=Parameters_to_plot)
+
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_5_Ave_by_groups_ECAR.png")))
+```
+
+#### PCA plot
+
+```{r PCA plot, echo=FALSE}
+
+OCR_ECAR_pca <- prcomp(kinetics_pr[,-c(1, 2)], scale. = TRUE)
+summary(OCR_ECAR_pca)
+autoplot(OCR_ECAR_pca, data = kinetics_pr, color="Group", size=5)+
+        geom_mark_hull(aes(fill = Group), concavity=10, linetype = 0, alpha = 0.1) + 
+        scale_color_manual(values = (col_map[2:Group_N]))+
+        scale_fill_manual(values = (col_map[2:Group_N])) +
+        theme_bw()
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_6_PCA_plot.png")))
+```
+
+## 7. Saving group data
+
+```{r saving exlx, echo=FALSE}
+
+Sheets_to_save <- list(
+  "OCR_ECAR_kinetics"=kinetics,
+  "OCR_ECAR_stats"=stats_by_group,
+  "OCR_ECAR_kinetics_norm"=kinetics_pr,
+  "OCR_ECAR_stats_norm"=stats_by_group_pr)
+file_name <- paste0(Participant,"_",Sys.Date(),"_Seahorse_stats.xlsx")
+write_xlsx(
+  x = Sheets_to_save,
+  path = here::here(Participant_folder,file_name))
+
+print(paste0("Excel file ","'.../",Participant_folder,"/", file_name, "' saved"))
+```
+
+
+

@@ -1,0 +1,495 @@
+---
+params:
+  Participant: "EM2"
+  Control_group_name: "Untreated"
+  Data_folder: "1_RawData"
+  Processed_data_folder: "2_ProcessedData"
+title: '`r paste0(params$Participant, ": Seahorse Analysis")`' 
+author: "Eugene M"
+date: 'Compiled: `r format(Sys.Date(), "%B %d, %Y")`'
+output: 
+ html_document:
+    df_print: kable
+    toc: true
+    toc_float: true
+knit: (function(inputFile, encoding) {
+  p <- rmarkdown::yaml_front_matter(inputFile)$params;
+  rmarkdown::render(
+    inputFile,
+    encoding = encoding,
+    output_dir = here::here(p$Processed_data_folder),
+    output_file = paste0(p$Participant,"_2_Seahorse_data_analysis.html")
+  )})
+---
+
+```{r eval=FALSE}
+
+rm(list = ls())
+
+```
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(
+  # tidy = TRUE,
+  # tidy.opts = list(width.cutoff = 95),
+  message = FALSE,
+  warning = FALSE
+)
+```
+
+## 1. Initialization
+
+```{r init, echo=FALSE}
+
+library(tidyverse)
+suppressPackageStartupMessages(library(circlize))
+library(ComplexHeatmap)
+suppressPackageStartupMessages(library(RColorBrewer))
+library(readxl)
+library(writexl)
+library(here)
+library(ggfortify)
+library(ggforce)
+library(ggplot2)
+suppressPackageStartupMessages(library(plotly))
+
+Participant <- str_replace_all(params$Participant, " ", "_")
+Data_folder <- params$Data_folder
+Processed_data_folder <- params$Processed_data_folder
+Participant_folder <- paste0(Processed_data_folder, "/", Participant)
+Control_group_name <- params$Control_group_name
+
+Oligo    <- 3         # Last Measurement (n) before oligomycin addition
+FCCP     <- 6         # Last Measurement (n) before FCCP addition
+Rot_AA   <- 9         # Last Measurement (n) before Rotenone/antimycin A addition
+Tot      <- 12        # Total Measurements
+
+# Adding functions for plotting graphs
+source(here::here("0_Scripts", "SH_functions.R"))
+
+```
+
+### Obtaining Group info
+
+```{r groups and colors, echo=FALSE}
+
+files_count <- list.files(
+  path=here::here(Participant_folder),
+  pattern= paste0(Participant, ".*Groups"),
+  full.names = TRUE)
+group_labels <- readRDS(files_count[1])
+if(sum(str_count(group_labels, Control_group_name)) == 0) {
+  stop("Control group '", Control_group_name, "' is not present in the dataset. Please, change the name of the control in the header of this Markdown.")
+}
+
+files_count <- list.files(
+  path=here::here(Participant_folder),
+  pattern= paste0(Participant, ".*Group_colors"),
+  full.names = TRUE)
+col_map <- readRDS(files_count[1])
+
+Group_N <- length(group_labels)
+
+print(paste0(Group_N, " groups: ", paste(group_labels, collapse = ", ")))
+
+```
+
+### File loading and preparation
+
+```{r loading previously saved files, echo=FALSE}
+
+file_to_load <- list.files(
+  path=here::here(Participant_folder),
+  pattern= paste0(Participant, ".*Seahorse_Raw_Norm_and_Cleaned"),
+  full.names = TRUE)
+
+if (length(file_to_load) == 1) {
+  SH_data <- readxl::read_xlsx(file_to_load[1], sheet=4) %>%
+    mutate(Group=factor(Group, levels = group_labels)) %>%
+    mutate(Well = as.factor(Well)) %>% 
+    select(-Col, -Row)
+  message("Successfully loaded csv with Seahorse data for: ", Participant)
+  print(file_to_load)
+} else if (length(file_to_load) > 1) {
+  stop("Found MULTIPLE files containing words '", 
+       Participant, "' and 'Seahorse_w_counts'. Delete outdated files.")
+} else {
+  stop("Could not find files containing words '", 
+       Participant, "' and 'Seahorse_w_counts'")
+}
+
+p <- SH_kinetics_facet_plot(SH_data,"OCR_norm", TRUE, "Group", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_5_Cleaned_ECR.png")))
+
+
+p <- SH_kinetics_facet_plot(SH_data,"ECAR_norm", TRUE, "Group", col_map)
+plotly::ggplotly(p)
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant, "_5_Cleaned_ECAR.png")))
+
+```
+
+## 2. Data Analysis
+
+```{r , echo=FALSE, out.width="50%"}
+knitr::include_graphics(here::here("0_Scripts", "SH_assay_and_analysis.png"))
+```
+
+<span style="font-size:10px;">
+**Non-Mitochondrial**: Minimum rate after Rotenone/antimycin A <br>
+**Basal Respiration**: (Last rate before first injection) – (Non-Mitochondrial Oxygen Consumption)<br>
+**ATP-Production Coupled Respiration**: (Last rate before Oligomycin) – (Minimum rate after Oligomycin)<br>
+**Proton Leak**: (Minimum rate after Oligomycin) – (Non-Mitochondrial Oxygen Consumption)<br>
+**Maximal Respiration**:(Maximum rate after FCCP) – (Non-Mitochondrial Oxygen Consumption)<br>
+**Spare Respiratory Capacity**: (Maximal Respiration) – (Basal Respiration)<br>
+**Spare Respiratory Capacity%**: (Maximal Respiration) / (Basal Respiration) × 100%<br>
+**Coupling Efficiency**: (ATP-Production Coupled Respiration) / (Basal Respiration) × 100%<br><br>
+**Basal ECAR**: Last ECAR rate before first injection<br>
+**Maximal ECAR**: Maximum ECAR after the first injection<br>
+**Metabolic Potential (ECAR)**: (Stressed ECAR/Baseline ECAR) × 100%
+</span>
+
+### Calculating Main Seahorse parameters
+
+```{r calcs absolute, echo=FALSE}
+
+SH_levels <- SH_data %>%
+  summarise(.by=c(Group, Well), 
+         Baseline_OCR    = OCR_norm[Oligo],
+         Post_Oligo_OCR  = min(OCR_norm[(Oligo+1):FCCP], na.rm = T),
+         Post_FCCP_OCR   = max(OCR_norm[(FCCP+1):Rot_AA], na.rm = T),
+         Post_RotAA_OCR  = min(OCR_norm[(Rot_AA+1):Tot], na.rm = T),
+            
+         Baseline_ECAR   = ECAR_norm[Oligo],
+         Post_Oligo_ECAR = max(ECAR_norm[(Oligo+1):FCCP], na.rm = T),
+         Post_FCCP_ECAR  = max(ECAR_norm[(FCCP+1):Rot_AA], na.rm = T),
+         Post_RotAA_ECAR = max(ECAR_norm[(Rot_AA+1):Tot], na.rm = T)
+         )
+
+kinetics <- SH_levels %>%
+  group_by(Group, Well) %>% 
+  mutate(Non_mito          = Post_RotAA_OCR,
+         Basal_OCR         = Baseline_OCR    - Post_RotAA_OCR,
+         Basal_ATP_OCR     = Baseline_OCR    - Post_Oligo_OCR,
+         Max_ATP_OCR       = Post_FCCP_OCR   - Post_Oligo_OCR,
+         H_leak            = Post_Oligo_OCR  - Post_RotAA_OCR,
+         Max_OCR           = Post_FCCP_OCR   - Post_RotAA_OCR,
+         Spare_OCR         = Max_OCR         - Basal_OCR,
+         Spare_OCR_p       = Max_OCR         / Basal_OCR * 100,
+         Coupling_eff      = Basal_ATP_OCR   / Basal_OCR * 100,
+            
+         Basal_ECAR        = Baseline_ECAR,
+         Max_ECAR          = Post_Oligo_ECAR,
+         Metab_pot         = Max_ECAR       / Basal_ECAR * 100,
+         .keep = "none"
+          ) %>%
+  ungroup()  
+
+```
+
+### PPR Rates
+
+```{r, eval=FALSE}
+HyperpolarizationCorrectionFactor	<- 0.908
+BufferingPower	<- 0.1
+pH	<- 7.4
+pKi	<- 6.093
+Max_HO2	<- 1
+coeff  <-  (10^(pH - pKi)) / (1  + (10^(pH - pKi))) * Max_HO2
+
+PPR_Rates <- kinetics %>%
+  mutate(Basal_OCRCoupled        = Basal_ATP_OCR * HyperpolarizationCorrectionFactor,
+         Max_OCRCoupled          = Max_ATP_OCR * HyperpolarizationCorrectionFactor,
+         Compensatory_OCRCoupled = H_leak * HyperpolarizationCorrectionFactor,
+         Basal_PPRtotal          = Basal_ECAR / BufferingPower,
+         Basal_PPRresp           = coeff * Basal_OCR,
+         Basal_PPRglyco          = Basal_PPRtotal - Basal_PPRresp,
+         Max_PPRtotal            = Max_ECAR / BufferingPower,
+         Max_PPRresp             = coeff * Max_OCR,
+         Max_PPRglyco            = Max_PPRtotal - Max_PPRresp,
+         Compensatory_PPRtotal   = Max_ECAR / BufferingPower,   # seems the same as Max_PPRtotal
+         Compensatory_PPRresp    = coeff * H_leak,
+         Compensatory_PPRglyco   = Compensatory_PPRtotal - Compensatory_PPRresp
+         )
+
+```
+
+#### Anna's calcs
+
+```{r, class.source = 'foldable', eval=FALSE}
+
+Seahorse_calc <- Seahorse_data %>%
+  pivot_wider(names_from = "feature") %>%
+      # mutate(Basal_OCR            = Baseline_OCR - Post_RotAA_OCR) %>% 
+      # mutate(Basal_ATPLinked_OCR  = Baseline_OCR - Post_Oligo_OCR) %>% 
+      # mutate(ProtonLeak_OCR       = Post_Oligo_OCR - Post_RotAA_OCR) %>% 
+      # mutate(NonMitochondrial_Resp= Post_RotAA_OCR) %>%
+      # mutate(Max_OCR 		          = Post_FCCP_OCR - Post_RotAA_OCR) %>% 
+      # mutate(Max_ATPLinked_OCR 		= Post_FCCP_OCR - Post_Oligo_OCR) %>% 
+      mutate(Compensatory_OCR 		  = Post_Oligo_OCR - Post_RotAA_OCR)  %>%  # same as ProtonLeak_OCR (H_leak)
+      # mutate(Basal_ECAR           = Baseline_ECAR) %>% 
+      mutate(Max_ECAR 		          = Post_FCCP_ECAR) %>%                    # seems to be a mistake. Should be Post_Oligo_ECAR
+      mutate(Compensatory_ECAR 		  = Post_Oligo_ECAR) 
+
+HyperpolarizationCorrectionFactor	<- 0.908
+BufferingPower	<- 0.1
+pH	<- 7.4
+pKi	<- 6.093
+Max_HO2	<- 1
+
+Seahorse_calc  <- Seahorse_calc %>%
+      mutate(Basal_OCRCoupled          = Basal_ATPLinked_OCR * HyperpolarizationCorrectionFactor) %>%
+      mutate(Max_OCRCoupled            = Max_ATPLinked_OCR * HyperpolarizationCorrectionFactor) %>%
+      mutate(Compensatory_OCRCoupled   = Compensatory_OCR * HyperpolarizationCorrectionFactor) %>%
+      mutate(Basal_PPRtotal            = Basal_ECAR / BufferingPower) %>%
+      mutate(Basal_PPRresp             = (10^(pH - pKi)) / (1  + (10^(pH - pKi))) * Max_HO2 * Basal_OCR) %>%
+      mutate(Basal_PPRglyco            = Basal_PPRtotal - Basal_PPRresp) %>%
+      mutate(Max_PPRtotal              = Max_ECAR / BufferingPower) %>%
+      mutate(Max_PPRresp               = (10^(pH - pKi)) / (1  + (10^(pH - pKi))) * Max_HO2 * Max_OCR) %>%
+      mutate(Max_PPRglyco              = Max_PPRtotal - Max_PPRresp) %>%
+      mutate(Compensatory_PPRtotal     = Compensatory_ECAR / BufferingPower) %>%
+      mutate(Compensatory_PPRresp      = (10^(pH - pKi)) / (1  + (10^(pH - pKi))) * Max_HO2 * Compensatory_OCR)  %>%
+      mutate(Compensatory_PPRglyco     = Compensatory_PPRtotal - Compensatory_PPRresp)
+
+
+Seahorse_calc3  <- Seahorse_calc %>%
+      mutate(Basal_ATPoxphos =  (Basal_OCRCoupled*2* POoxphos) + (Basal_OCR * 2 * POtca)) %>%
+      mutate(Basal_ATPglyco		= (Basal_PPRglyco * ATPlactate) + (Basal_OCR * 2 * POglycogen)) %>%
+      mutate(Max_ATPoxphos		 = (Max_OCRCoupled * 2  * POoxphos) + (Max_OCR * 2 * POtca)) %>%
+      mutate(Compensatory_ATPglyco		= (Compensatory_PPRglyco * ATPlactate) + (Compensatory_OCR * 2 * POglycogen)) %>%
+      mutate(Coupling_Efficiency = Basal_ATPLinked_OCR/Basal_OCR*100) %>%
+      mutate(Spare_ATPLinked_OCR = Max_ATPLinked_OCR- Basal_ATPLinked_OCR) %>%
+      mutate(Spare_Capacity = Max_ATPLinked_OCR / Basal_ATPLinked_OCR) %>%
+      mutate(Spare_ECAR = Compensatory_ECAR - Basal_ECAR) %>%
+      mutate(Basal_ATPtotal = Basal_ATPoxphos + Basal_ATPglyco) %>%
+      mutate(Spare_ATPoxphos = Max_ATPoxphos - Basal_ATPoxphos) %>%
+      mutate(Spare_ATPglyco = Compensatory_ATPglyco - Basal_ATPglyco)
+
+```
+
+
+### ATP rates
+
+```{r, eval=FALSE}
+  ### PO Ratio Source - https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5634631/#pcbi.1005758.s008
+  # POglucose <- 2.17
+  # POglutamine <-  2.07
+  # POpalmitate <- 2.0
+  # POoxphos <- ((POglucose * 2) + (POglutamine * 3) + (POpalmitate * 1)) / 6 
+  # #POoxphos # 2.09
+  
+  ### PO Ratio Source -https://www.researchgate.net/publication/314304483_Quantifying_Intracellular_Rates_of_Glycolytic_and_Oxidative_ATP_Production_and_Consumption_Using_Extracellular_Flux_Measurements/figures
+  # POglucose <- 2.651 
+  # POglutamine <-  2.45
+  # POpalmitate <-  2.45
+  # POoxphos <- ((POglucose * 2) + (POglutamine * 3) + (POpalmitate * 1)) / 6 
+  # #POoxphos # 2.517
+  
+  ### PO Ratio Source - https://www.jbc.org/content/293/32/12649.long, Supplemental Table 1
+  POoxphos <- 2.486 
+  POtca <- 0.121
+  
+  POtca	<- 0.121
+  ATPlactate	<- 1
+  POglycogen <-	0.242
+
+
+ ATP_rates <- PPR_Rates %>%
+  group_by(Group, Well) %>% 
+  mutate(Basal_ATPoxphos   = (Basal_OCRCoupled*2* POoxphos) + (Basal_OCR * 2 * POtca),
+         Basal_ATPglyco		 = (Basal_PPRglyco * ATPlactate) + (Basal_OCR * 2 * POglycogen),
+         Max_ATPoxphos		 = (Max_OCRCoupled * 2 * POoxphos) + (Max_OCR * 2 * POtca),
+         Compensatory_ATPglyco	= (Compensatory_PPRglyco * ATPlactate) + (H_leak * 2 * POglycogen),
+         Coupling_Efficiency = Basal_ATP_OCR/Basal_OCR*100, # redundant to coupling in "kinetics" df
+         Spare_ATPLinked_OCR = Max_ATPLinked_OCR- Basal_ATPLinked_OCR
+         .keep = "none"
+         )
+         
+
+```
+
+
+
+
+
+
+#### Percent of Untreated 
+
+```{r calc relative, echo=FALSE}
+
+stats_by_group <- kinetics %>%
+  select(-c(Well)) 
+
+stats_by_group <- stats_by_group %>%
+  pivot_longer(cols = c(colnames(stats_by_group[2:ncol(stats_by_group)]))) %>%
+  na.omit() %>%
+  summarise(.by=c(Group, name), 
+            Mean = mean(value),
+            SD = sd(value),
+            N = n(),
+            SEM = sd(value)/sqrt(n()),
+            CV = sd(value)/mean(value)
+            ) %>% 
+  arrange(name, Group) 
+
+
+
+Untr_means <- stats_by_group %>% 
+  filter(Group %in% Control_group_name) %>% 
+  select(name, Mean)
+
+
+kinetics_pr <- kinetics %>%
+  mutate(
+    Non_mito_pr = 100*Non_mito/Untr_means$Mean[Untr_means$name == "Non_mito"],
+    Basal_OCR_pr = 100*Basal_OCR/Untr_means$Mean[Untr_means$name == "Basal_OCR"],
+    Basal_ATP_OCR_pr = 100*Basal_ATP_OCR/Untr_means$Mean[Untr_means$name == "Basal_ATP_OCR"],
+    H_leak_pr = 100*H_leak/Untr_means$Mean[Untr_means$name == "H_leak"],
+    Max_OCR_pr = 100*Max_OCR/Untr_means$Mean[Untr_means$name == "Max_OCR"],
+    Spare_OCR_pr = 100*Spare_OCR/Untr_means$Mean[Untr_means$name == "Spare_OCR"],
+    Spare_OCR_p_pr = 100*Spare_OCR_p/Untr_means$Mean[Untr_means$name == "Spare_OCR_p"],
+    Coupling_eff_pr = 100*Coupling_eff/Untr_means$Mean[Untr_means$name == "Coupling_eff"],
+    Basal_ECAR_pr = 100*Basal_ECAR/Untr_means$Mean[Untr_means$name == "Basal_ECAR"],
+    Max_ECAR_pr = 100*Max_ECAR/Untr_means$Mean[Untr_means$name == "Max_ECAR"],
+    Metab_pot_pr = 100*Metab_pot/Untr_means$Mean[Untr_means$name == "Metab_pot"], 
+    .keep = "unused")
+
+stats_by_group_pr <- kinetics_pr %>%
+  select(-c(Well)) %>%
+  pivot_longer(cols = c(colnames(kinetics_pr[3:ncol(kinetics_pr)]))) %>%
+  na.omit() %>%
+  summarise(.by=c(Group, name), 
+            Mean = mean(value),
+            SD = sd(value),
+            N = n(),
+            SEM = sd(value)/sqrt(n()),
+            CV = sd(value)/mean(value)
+           ) %>% 
+  arrange(name, Group)
+```
+
+### Displaying the results
+
+```{r plot function 2, echo=FALSE}
+
+# Reshape raw_df from wide to long to be able to plot individual data points on bar graphs
+kinetics_long <- kinetics %>%  
+    pivot_longer(
+      cols = -c(Group,Well),
+      names_to = "name",  
+      values_to = "Value")
+
+SH_parameters_facet_plot_2 <- function(df, raw_df, to_plot){
+df %>%
+  filter(name %in% names(to_plot)) %>%
+  ggplot(aes(x=Group, fill = Group, color = Group)) +
+  geom_bar(aes(y=Mean), 
+           stat="identity", alpha=0.6, linewidth = 0.3) +
+    
+  geom_jitter(data = raw_df %>% filter(name %in% names(to_plot)),
+             aes(y = Value), width = 0.2, height = 0,
+             size = 1.2, show.legend = FALSE)+
+    
+  geom_errorbar(aes(ymin=Mean-SEM, ymax=Mean+SEM), 
+                width = 0.4, linewidth =0.5, colour="black", alpha=0.7) +
+  scale_fill_manual(values = col_map) +
+  scale_color_manual(values = col_map) +
+  # scale_fill_manual(values = (col_map[2:Group_N])) +
+  # scale_color_manual(values = (col_map[2:Group_N])) +
+  facet_wrap(~fct_relevel(name, names(to_plot)), 
+             scale="free",
+             labeller = as_labeller(to_plot))+
+  labs(y = "mean +/- SEM")+
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.key.size = unit(0.5, "cm"),
+        legend.text = element_text(size =10),
+        strip.text = element_text(size =8, face = "bold"),
+        axis.text.x = element_blank(),
+        axis.text.y = element_text(size =8),
+        axis.title.x = element_blank(),
+        axis.title.y= element_text(size =8))
+}
+```
+
+#### Averages by groups OCR
+
+```{r average OCR, fig.height=8, echo=FALSE}
+
+Parameters_to_plot <- c(
+  "Non_mito"     = "Non-Mitochondrial", 
+  "Basal_OCR"    = "Basal Respiration",
+  "Basal_ATP_OCR"= "ATP-Coupled Respiration", 
+  "Max_ATP_OCR"  = "Max ATP-Coupled Respiration",
+  "H_leak"       = "Proton Leak", 
+  "Max_OCR"      = "Maximal Respiration", 
+  "Spare_OCR"    = "Spare Respiratory Capacity", 
+  "Spare_OCR_p"  = "Spare Respiratory Capacity, %", 
+  "Coupling_eff" = "Coupling Efficiency"
+  )
+SH_parameters_facet_plot_2(stats_by_group, kinetics_long, to_plot=Parameters_to_plot)
+
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",
+                         "_5_Ave_by_groups_OCR.png")))
+```
+
+#### Averages by groups ECAR
+
+```{r average ECAR, fig.height=3, echo=FALSE}
+
+Parameters_to_plot <- c(
+  "Basal_ECAR"="Basal ECAR", 
+  "Max_ECAR" = "Maximal ECAR", 
+  "Metab_pot" = "Metabolic Potential"
+  )
+SH_parameters_facet_plot_2(stats_by_group, kinetics_long, to_plot=Parameters_to_plot)
+
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_5_Ave_by_groups_ECAR.png")))
+```
+
+#### PCA plot
+
+```{r PCA plot, echo=FALSE}
+
+OCR_ECAR_pca <- prcomp(kinetics_pr[,-c(1, 2)], scale. = TRUE)
+summary(OCR_ECAR_pca)
+autoplot(OCR_ECAR_pca, data = kinetics_pr, color="Group", size=5)+
+        geom_mark_hull(aes(fill = Group), concavity=10, linetype = 0, alpha = 0.1) + 
+        scale_color_manual(values = (col_map))+
+        scale_fill_manual(values = (col_map)) +
+        theme_bw()
+ggsave(here::here(paste0(Participant_folder, "/Images/",
+                         Participant,"_",Sys.Date(),
+                         "_6_PCA_plot.png")))
+```
+
+## 4. Saving group data
+
+```{r saving exlx, echo=FALSE}
+
+Sheets_to_save <- list(
+  "OCR_ECAR_kinetics"=kinetics,
+  "OCR_ECAR_stats"=stats_by_group,
+  "OCR_ECAR_kinetics_norm"=kinetics_pr,
+  "OCR_ECAR_stats_norm"=stats_by_group_pr)
+file_name <- paste0(Participant,"_",Sys.Date(),"_Seahorse_stats.xlsx")
+write_xlsx(
+  x = Sheets_to_save,
+  path = here::here(Participant_folder,file_name))
+
+print(paste0("Excel file ","'.../",Participant_folder,"/", file_name, "' saved"))
+```
+
+
+```{r}
+
+```
+
+
